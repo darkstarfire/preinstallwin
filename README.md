@@ -1,0 +1,82 @@
+# preinstallwin
+
+Script em Bash que prepara um disco USB (ou SATA não essencial) com uma instalação do Windows 10 ou 11, a partir de uma ISO ou de um arquivo `.wim`/`.esd`. Ao final, o disco tem as partições de boot, Windows e recuperação (WinRE), e um arquivo de respostas (`autounattend.xml`) que cria uma conta local.
+
+Feito para o Slackware Current.
+
+## O que o script faz
+
+1. Recebe uma ISO do Windows (ou um `.wim`/`.esd`).
+2. Lista as edições disponíveis dentro da imagem e pede para escolher uma.
+3. Lista os discos USB e SATA que **não** são o disco do sistema em uso.
+4. Pede o nome de exibição, o nome da pasta do usuário e a senha (opcional).
+5. Mostra um resumo e pede confirmação (`Sim`/`Nao`).
+6. Apaga o disco escolhido e cria três partições:
+   - **EFI** (FAT32, 512 MiB): arquivos de boot.
+   - **Windows** (NTFS): o restante do disco.
+   - **Recovery** (NTFS, 1024 MiB no fim do disco): WinRE, oculta.
+7. Aplica a imagem com `wimlib-imagex`.
+8. Copia os arquivos de boot e o `winre.wim`.
+9. Grava o `autounattend.xml` e um script de pós-instalação (`SetupComplete.cmd`) que tenta registrar o WinRE.
+
+## Requisitos
+
+Comandos que precisam estar no `PATH`:
+
+`lsblk`, `blkid`, `blockdev`, `parted`, `mkfs.ntfs`, `mkfs.vfat`, `7z`, `wiminfo`, `wimlib-imagex`, `iconv`
+
+Opcionais:
+- `sgdisk`: define o tipo correto da partição Recovery em GPT. Sem ele, o tipo fica padrão.
+- `sfdisk`: define o tipo correto da partição Recovery em msdos.
+- `udevadm`: espera o sistema criar as partições.
+- `ms-sys`: grava código de boot na MBR no modo msdos. Projeto de terceiros, não faz parte do Slackware.
+
+No Slackware Current, o `wimlib` pode ser instalado pelo SlackBuilds (sbopkg). Verifique também `p7zip` e `ntfs-3g`.
+
+Precisa rodar como **root**.
+
+## Como usar
+
+```bash
+sudo ./install_win.sh /caminho/para/Win10_Pro.iso
+```
+
+Opcionalmente, indique o caminho do `.wim` dentro da ISO:
+
+```bash
+sudo ./install_win.sh Win10_Pro.iso sources/install.wim
+```
+
+Para um `.wim` ou `.esd` direto:
+
+```bash
+sudo ./install_win.sh custom.wim
+```
+
+O script pede as informações passo a passo. Leia o resumo com atenção antes de digitar `Sim`.
+
+## Riscos
+
+**Este script apaga todos os dados do disco escolhido.** Não há desfazer. Confira o disco de destino no resumo antes de confirmar.
+
+- **Disco errado:** o script tenta excluir da lista o disco do sistema em uso, incluindo casos com LVM, btrfs, swap e RAID. Essa detecção foi testada só em um sistema simples, sem LVM, btrfs ou RAID. Antes de rodar, confirme com `lsblk` qual disco é o seu sistema e não confie só na lista do script.
+- **Senha em texto puro:** o `autounattend.xml` guarda a senha sem criptografia, em `C:\autounattend.xml` e `C:\Windows\Panther\autounattend.xml`. Apague esses dois arquivos depois do primeiro logon. Se não quiser senha, deixe em branco.
+- **Login automático:** o arquivo habilita login automático com essa conta.
+- **Senha digitada:** a senha não aparece na tela, mas fica no histórico do shell se for passada por linha de comando. O script não usa isso.
+- **Boot não garantido:** o script não cria o BCD. Em alguns computadores, o primeiro boot precisa do `bcdboot` (instruções aparecem no final da execução). Em modo BIOS legado (msdos), a MBR só recebe código de boot se o `ms-sys` estiver instalado.
+- **Recovery:** o script tenta registrar o WinRE no primeiro logon, mas isso depende do Windows atribuir uma letra de unidade à partição. Verifique com `reagentc /info` e o log `C:\Windows\Setup\Scripts\SetupComplete.log`.
+
+## Limitações conhecidas
+
+- Foi testado em um disco USB com Windows 10 Enterprise LTSC 2021 e GPT. **O boot na máquina de destino não foi verificado nesta versão.**
+- O modo msdos (BIOS legado) e o `ms-sys` não foram testados em hardware real.
+- Avisos do `wimlib` sobre atributos de arquivo e descritores de segurança não gravados aparecem durante a aplicação da imagem. O efeito disso no Windows instalado não foi verificado.
+- Windows 11 e contas Microsoft podem se comportar de forma diferente no OOBE. Não verificado.
+
+## Documentação
+
+Os relatórios de diagnóstico e o registro das alterações estão em [`docs/`](docs/).
+
+## Versões antigas
+
+Versões anteriores do script ficam em [`old_scripts/`](old_scripts/). A versão atual é sempre `install_win.sh`, na raiz.
