@@ -63,14 +63,15 @@ O script pede as informações passo a passo. Leia o resumo com atenção antes 
 - **Senha em texto puro:** o `C:\Windows\Panther\unattend.xml` recebe a senha sem criptografia. Confira e apague o arquivo depois do primeiro logon. Se não quiser senha, deixe em branco.
 - **Login automático:** o arquivo habilita login automático com essa conta.
 - **Senha digitada:** a senha não aparece na tela, mas fica no histórico do shell se for passada por linha de comando. O script não usa isso.
-- **Boot não garantido:** em GPT/UEFI o script gera o BCD a partir do modelo da própria imagem (ainda não testado em hardware). Em modo BIOS legado (msdos) o BCD não é criado (rode o `bcdboot`, conforme as instruções finais) e a MBR só recebe código de boot se o `ms-sys` estiver instalado.
-- **Recovery:** o script tenta registrar o WinRE no primeiro logon, mas isso depende do Windows atribuir uma letra de unidade à partição. Verifique com `reagentc /info` e o log `C:\Windows\Setup\Scripts\SetupComplete.log`.
+- **Boot:** em GPT/UEFI o script gera o BCD a partir do modelo da própria imagem. Em modo BIOS legado (msdos) o BCD não é criado (rode o `bcdboot`, conforme as instruções finais) e a MBR só recebe código de boot se o `ms-sys` estiver instalado.
+- **Recovery:** ao final da OOBE, o `SetupComplete.cmd` localiza a partição Recovery pelo tipo GPT, atribui uma letra temporária, registra o WinRE com `reagentc` e remove a letra. Verifique com `reagentc /info` e o log `C:\Windows\Setup\Scripts\SetupComplete.log`.
 
 ## Limitações conhecidas
 
-- Foi testado em um disco USB com Windows 10 Enterprise LTSC 2021 e GPT. **O boot na máquina de destino não foi verificado nesta versão.**
+- Testado em hardware com um SSD em adaptador USB, Windows 10 Enterprise LTSC 2021 e GPT (versão 2.1.0): boot sem `bcdboot`, conta local criada sem loop no OOBE e WinRE habilitado na partição Recovery. O menu de idioma e teclado (2.2.0) e as opções `SkipMachineOOBE`/`SkipUserOOBE` ainda não foram testados em hardware.
+- O idioma de interface escolhido precisa estar instalado na imagem; o script confere isso com `wiminfo`.
 - O modo msdos (BIOS legado) e o `ms-sys` não foram testados em hardware real.
-- Avisos do `wimlib` sobre atributos de arquivo e descritores de segurança não gravados aparecem durante a aplicação da imagem. O efeito disso no Windows instalado não foi verificado.
+- O `wimlib` aplica a imagem direto na partição (modo NTFS), preservando permissões e atributos, mas avisa que ignora os atributos estendidos de cerca de 11 mil arquivos. O efeito disso no Windows instalado não foi verificado.
 - Windows 11 e contas Microsoft podem se comportar de forma diferente no OOBE. Não verificado.
 
 ## Documentação
