@@ -1,6 +1,6 @@
 # preinstallwin
 
-Script em Bash que prepara um disco USB (ou SATA não essencial) com uma instalação do Windows 10 ou 11, a partir de uma ISO ou de um arquivo `.wim`/`.esd`. Ao final, o disco tem as partições de boot, Windows e recuperação (WinRE), e um arquivo de respostas (`autounattend.xml`) que cria uma conta local.
+Script em Bash que prepara um disco USB (ou SATA não essencial) com uma instalação do Windows 10 ou 11, a partir de uma ISO ou de um arquivo `.wim`/`.esd`. Ao final, o disco tem as partições de boot, Windows e recuperação (WinRE), e um arquivo de respostas (`unattend.xml`) que cria uma conta local.
 
 Feito para o Slackware Current.
 
@@ -16,14 +16,14 @@ Feito para o Slackware Current.
    - **Windows** (NTFS): o restante do disco.
    - **Recovery** (NTFS, 1024 MiB no fim do disco): WinRE, oculta.
 7. Aplica a imagem com `wimlib-imagex`.
-8. Copia os arquivos de boot e o `winre.wim`.
-9. Grava o `autounattend.xml` e um script de pós-instalação (`SetupComplete.cmd`) que tenta registrar o WinRE.
+8. Copia os arquivos de boot e o `winre.wim` e, em GPT, gera o BCD.
+9. Grava o `Windows\Panther\unattend.xml` e um script de pós-instalação (`SetupComplete.cmd`) que tenta registrar o WinRE.
 
 ## Requisitos
 
 Comandos que precisam estar no `PATH`:
 
-`lsblk`, `blkid`, `blockdev`, `parted`, `mkfs.ntfs`, `mkfs.vfat`, `7z`, `wiminfo`, `wimlib-imagex`, `iconv`
+`lsblk`, `blkid`, `blockdev`, `parted`, `mkfs.ntfs`, `mkfs.vfat`, `7z`, `wiminfo`, `wimlib-imagex`, `iconv`, `hivexregedit` (pacote `hivex`, com bindings Perl)
 
 Opcionais:
 - `sgdisk`: define o tipo correto da partição Recovery em GPT. Sem ele, o tipo fica padrão.
@@ -60,10 +60,10 @@ O script pede as informações passo a passo. Leia o resumo com atenção antes 
 **Este script apaga todos os dados do disco escolhido.** Não há desfazer. Confira o disco de destino no resumo antes de confirmar.
 
 - **Disco errado:** o script tenta excluir da lista o disco do sistema em uso, incluindo casos com LVM, btrfs, swap e RAID. Essa detecção foi testada só em um sistema simples, sem LVM, btrfs ou RAID. Antes de rodar, confirme com `lsblk` qual disco é o seu sistema e não confie só na lista do script.
-- **Senha em texto puro:** o `autounattend.xml` guarda a senha sem criptografia, em `C:\autounattend.xml` e `C:\Windows\Panther\autounattend.xml`. Apague esses dois arquivos depois do primeiro logon. Se não quiser senha, deixe em branco.
+- **Senha em texto puro:** o `C:\Windows\Panther\unattend.xml` recebe a senha sem criptografia. Confira e apague o arquivo depois do primeiro logon. Se não quiser senha, deixe em branco.
 - **Login automático:** o arquivo habilita login automático com essa conta.
 - **Senha digitada:** a senha não aparece na tela, mas fica no histórico do shell se for passada por linha de comando. O script não usa isso.
-- **Boot não garantido:** o script não cria o BCD. Em alguns computadores, o primeiro boot precisa do `bcdboot` (instruções aparecem no final da execução). Em modo BIOS legado (msdos), a MBR só recebe código de boot se o `ms-sys` estiver instalado.
+- **Boot não garantido:** em GPT/UEFI o script gera o BCD a partir do modelo da própria imagem (ainda não testado em hardware). Em modo BIOS legado (msdos) o BCD não é criado (rode o `bcdboot`, conforme as instruções finais) e a MBR só recebe código de boot se o `ms-sys` estiver instalado.
 - **Recovery:** o script tenta registrar o WinRE no primeiro logon, mas isso depende do Windows atribuir uma letra de unidade à partição. Verifique com `reagentc /info` e o log `C:\Windows\Setup\Scripts\SetupComplete.log`.
 
 ## Limitações conhecidas

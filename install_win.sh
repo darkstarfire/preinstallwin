@@ -2,10 +2,10 @@
 set -euo pipefail
 
 # ==============================================================================
-# install_win.sh - Prepara disco USB/SATA com imagem Windows + autounattend.xml
+# install_win.sh - Prepara disco USB/SATA com imagem Windows + unattend.xml
 #                  + estrutura base de boot (UEFI/Legacy) + Particao Recovery
 # Ambiente alvo: Slackware Current (usa wimlib-imagex, 7z, parted, mkfs.ntfs)
-# Versao: 2.0.2 (base: install_win.v1.sh | diagnostico: diagnostico_install_win.v1.md | ajustes: diagnostico_install_win.v2.md)
+# Versao: 2.1.0 (base: install_win.v1.sh | diagnostico: diagnostico_install_win.v1.md | ajustes: diagnostico_install_win.v2.md)
 # ==============================================================================
 
 usage() {
@@ -35,13 +35,13 @@ fi
 
 # 1. Verifica dependencias
 MISSING=()
-for cmd in lsblk blkid blockdev parted mkfs.ntfs mkfs.vfat 7z wiminfo wimlib-imagex iconv; do
+for cmd in lsblk blkid blockdev parted mkfs.ntfs mkfs.vfat 7z wiminfo wimlib-imagex iconv hivexregedit; do
     command -v "$cmd" >/dev/null 2>&1 || MISSING+=("$cmd")
 done
 
 if [[ ${#MISSING[@]} -gt 0 ]]; then
     echo "Ferramentas ausentes no PATH: ${MISSING[*]}"
-    echo "Dica no Slackware Current: instale 'wimlib' via sbopkg (e verifique p7zip / ntfs-3g)."
+    echo "Dica no Slackware Current: instale 'wimlib' via sbopkg e 'hivex' com bindings Perl (hivexregedit); verifique p7zip / ntfs-3g."
     exit 1
 fi
 
@@ -342,6 +342,97 @@ case "${CONFIRM,,}" in
         ;;
 esac
 
+# Geracao do BCD (UEFI/GPT) a partir do BCD-Template da propria imagem aplicada.
+# GUID textual -> 16 bytes no formato do GPT (tres primeiros campos em little-endian).
+guid_le_hex() {
+    local g="${1//-/}"
+    g="${g,,}"
+    [[ "$g" =~ ^[0-9a-f]{32}$ ]] || return 1
+    printf '%s' "${g:6:2}${g:4:2}${g:2:2}${g:0:2}${g:10:2}${g:8:2}${g:14:2}${g:12:2}${g:16}"
+}
+
+# "aabbcc" -> "aa,bb,cc" (formato hex do .reg)
+hex_commas() {
+    printf '%s' "$1" | sed -E 's/../&,/g; s/,$//'
+}
+
+# Texto ASCII -> UTF-16LE em hex, com terminador nulo.
+utf16_hex() {
+    printf '%s\0' "$1" | iconv -f ASCII -t UTF-16LE | od -An -v -tx1 | tr -d ' \n'
+}
+
+reg_element() { # objeto elemento valor_reg
+    printf '[\\Objects\\%s\\Elements\\%s]\n"Element"=%s\n\n' "$1" "$2" "$3"
+}
+reg_sz()    { local v="${1//\\/\\\\}"; printf '"%s"' "$v"; }
+reg_bin()   { printf 'hex(3):%s' "$(hex_commas "$1")"; }
+reg_multi() { # lista de textos (REG_MULTI_SZ)
+    local h="" v
+    for v in "$@"; do h+="$(utf16_hex "$v")"; done
+    printf 'hex(7):%s' "$(hex_commas "${h}0000")"
+}
+reg_object() { # objeto tipo_hex
+    printf '[\\Objects\\%s]\n\n[\\Objects\\%s\\Description]\n"Type"=dword:%s\n\n[\\Objects\\%s\\Elements]\n\n' "$1" "$1" "$2" "$1"
+}
+
+# build_bcd <template> <saida> <guid_disco> <partuuid_esp> <partuuid_windows> <idioma>
+build_bcd() {
+    local template="$1" out="$2" locale="$6"
+    local disk esp win zero16 zero8 dev_esp dev_win loader resume reg
+    local bootmgr='{9dea862c-5cdd-4e70-acc1-f32b344d4795}'
+    disk="$(guid_le_hex "$3")" && esp="$(guid_le_hex "$4")" && win="$(guid_le_hex "$5")" || {
+        echo "Erro: GUIDs GPT invalidos para o BCD (disco='$3' esp='$4' windows='$5')." >&2
+        return 1
+    }
+    zero8="0000000000000000"
+    zero16="$zero8$zero8"
+    # Elemento de dispositivo "particao GPT" (88 bytes).
+    dev_esp="$(reg_bin "${zero16}06000000000000004800000000000000${esp}${zero8}${disk}${zero16}")"
+    dev_win="$(reg_bin "${zero16}06000000000000004800000000000000${win}${zero8}${disk}${zero16}")"
+    loader="{$(cat /proc/sys/kernel/random/uuid)}"
+    resume="{$(cat /proc/sys/kernel/random/uuid)}"
+    reg="${out}.reg"
+
+    {
+        printf 'Windows Registry Editor Version 5.00\n\n'
+        printf '[\\Description]\n"KeyName"="BCD00000000"\n"System"=dword:00000001\n"TreatAsSystem"=dword:00000001\n\n'
+
+        # {bootmgr}: ja existe no template; recebe dispositivo, padrao e ordem de exibicao.
+        reg_element "$bootmgr" 11000001 "$dev_esp"
+        reg_element "$bootmgr" 12000005 "$(reg_sz "$locale")"
+        reg_element "$bootmgr" 23000003 "$(reg_sz "$loader")"
+        reg_element "$bootmgr" 23000006 "$(reg_sz "$resume")"
+        reg_element "$bootmgr" 24000001 "$(reg_multi "$loader")"
+        reg_element "$bootmgr" 25000004 "$(reg_bin 1e00000000000000)"
+
+        reg_object "$loader" 10200003
+        reg_element "$loader" 11000001 "$dev_win"
+        reg_element "$loader" 12000002 "$(reg_sz '\Windows\system32\winload.efi')"
+        reg_element "$loader" 12000004 "$(reg_sz 'Windows')"
+        reg_element "$loader" 12000005 "$(reg_sz "$locale")"
+        reg_element "$loader" 14000006 "$(reg_multi '{6efb52bf-1766-41db-a6b3-0ee5eff72bd7}')"
+        reg_element "$loader" 16000060 "$(reg_bin 01)"
+        reg_element "$loader" 17000077 "$(reg_bin 7500001500000000)"
+        reg_element "$loader" 21000001 "$dev_win"
+        reg_element "$loader" 22000002 "$(reg_sz '\Windows')"
+        reg_element "$loader" 23000003 "$(reg_sz "$resume")"
+        reg_element "$loader" 25000020 "$(reg_bin "$zero8")"
+        reg_element "$loader" 250000c2 "$(reg_bin 0100000000000000)"
+
+        reg_object "$resume" 10200004
+        reg_element "$resume" 11000001 "$dev_win"
+        reg_element "$resume" 12000002 "$(reg_sz '\Windows\system32\winresume.efi')"
+        reg_element "$resume" 12000004 "$(reg_sz 'Windows Resume Application')"
+        reg_element "$resume" 12000005 "$(reg_sz "$locale")"
+        reg_element "$resume" 14000006 "$(reg_multi '{1afa9c49-16ab-4a5c-901b-212802da9460}')"
+        reg_element "$resume" 21000001 "$dev_win"
+        reg_element "$resume" 22000002 "$(reg_sz '\hiberfil.sys')"
+    } > "$reg"
+
+    cp "$template" "$out" && chmod u+w "$out" && hivexregedit --merge "$out" "$reg" || return 1
+    rm -f "$reg"
+}
+
 # 8. Execucao com andamento
 echo ""
 echo "[1/7] Desmontando particoes existentes em $TARGET_DEV..."
@@ -424,8 +515,10 @@ mkfs.ntfs -f -L Windows "$WIN_PART" >/dev/null
 mkfs.ntfs -f -L Recovery "$REC_PART" >/dev/null
 
 echo "[3/7] Aplicando imagem Windows (indice $SELECTED_INDEX) em $WIN_PART..."
+# Aplica direto na particao DESMONTADA (modo NTFS do wimlib): preserva permissoes (ACLs),
+# atributos, nomes curtos e atributos estendidos. Aplicar numa pasta montada descarta tudo isso.
+wimlib-imagex apply "$WIM_PATH" "$SELECTED_INDEX" "$WIN_PART"
 mount "$WIN_PART" "$MOUNT_WIN"
-wimlib-imagex apply "$WIM_PATH" "$SELECTED_INDEX" "$MOUNT_WIN"
 
 echo "[4/7] Configurando particao Recovery ($REC_PART) e copiando WinRE.wim..."
 mount "$REC_PART" "$MOUNT_REC"
@@ -464,31 +557,130 @@ if [[ -d "$MOUNT_ISO/efi/boot" ]]; then
     cp -rn "$MOUNT_ISO/efi/boot/"* "$MOUNT_ESP/EFI/Boot/" 2>/dev/null || true
 fi
 
-echo "[6/7] Gravando autounattend.xml e script de registro automatico do WinRE..."
+# BCD: sem ele o bootmgfw.efi para com 0xc000000f. So UEFI/GPT; em msdos continua manual.
+BCD_CREATED=0
+if [[ "$PART_TABLE" == "gpt" ]]; then
+    [[ -f "$MOUNT_ESP/EFI/Microsoft/Boot/bootmgfw.efi" ]] || {
+        echo "Erro: bootmgfw.efi nao foi copiado para a ESP."
+        exit 1
+    }
+    # Fontes e recursos das telas de boot (o bcdboot tambem os copia).
+    for d in Fonts Resources; do
+        if [[ -d "$MOUNT_WIN/Windows/Boot/$d" ]]; then
+            cp -r "$MOUNT_WIN/Windows/Boot/$d" "$MOUNT_ESP/EFI/Microsoft/Boot/"
+        fi
+    done
+    BCD_TEMPLATE="$(find "$MOUNT_WIN/Windows/System32/config" -maxdepth 1 -iname "BCD-Template" | head -n1)"
+    [[ -n "$BCD_TEMPLATE" ]] || { echo "Erro: BCD-Template nao encontrado na imagem aplicada."; exit 1; }
+    BOOT_LOCALE="$(wiminfo "$WIM_PATH" "$SELECTED_INDEX" | awk '/^Default Language:/ {print $3; exit}')"
+    build_bcd "$BCD_TEMPLATE" "$WORKDIR/BCD" \
+        "$(blkid -p -s PTUUID -o value "$TARGET_DEV")" \
+        "$(blkid -p -s PART_ENTRY_UUID -o value "$ESP_PART")" \
+        "$(blkid -p -s PART_ENTRY_UUID -o value "$WIN_PART")" \
+        "${BOOT_LOCALE:-en-US}" || { echo "Erro: falha ao gerar o BCD."; exit 1; }
+    BCD_FINAL="$MOUNT_ESP/EFI/Microsoft/Boot/BCD"
+    cp "$WORKDIR/BCD" "$BCD_FINAL"
+    # Um hive valido comeca com "regf" e tem ao menos cabecalho + um bloco (8 KiB).
+    if [[ ! -f "$BCD_FINAL" ]] || [[ $(stat -c %s "$BCD_FINAL") -lt 8192 ]] || [[ "$(head -c 4 "$BCD_FINAL")" != "regf" ]]; then
+        echo "Erro: BCD ausente ou invalido em $BCD_FINAL."
+        exit 1
+    fi
+    BCD_CREATED=1
+fi
+
+echo "[6/7] Gravando unattend.xml e script de registro automatico do WinRE..."
 mkdir -p "$MOUNT_WIN/Windows/Panther" "$MOUNT_WIN/Windows/Setup/Scripts"
 
-# Script executado automaticamente pelo Windows no final da instalacao para registrar a particao Recovery
-# Finais de linha CRLF (padrao do Windows para .cmd); saida registrada em log para diagnostico.
+# SetupComplete.cmd e executado pelo proprio Windows (como SYSTEM) ao final do OOBE.
+# Finais de linha CRLF (padrao do Windows); saida registrada em log para diagnostico.
 sed 's/$/\r/' > "$MOUNT_WIN/Windows/Setup/Scripts/SetupComplete.cmd" <<'EOF'
 @echo off
-set "LOG=C:\Windows\Setup\Scripts\SetupComplete.log"
+set "LOG=%SystemRoot%\Setup\Scripts\SetupComplete.log"
 echo [%DATE% %TIME%] SetupComplete iniciado>>"%LOG%"
-set "WINRE_DIR="
-for %%D in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do (
-    if exist "%%D:\Recovery\WindowsRE\winre.wim" (
-        if not defined WINRE_DIR set "WINRE_DIR=%%D:\Recovery\WindowsRE"
-    )
-)
-if not defined WINRE_DIR (
-    echo winre.wim nao encontrado em D: ate Z:. Registro do WinRE nao realizado.>>"%LOG%"
-    goto :done
-)
-echo winre.wim encontrado em %WINRE_DIR%>>"%LOG%"
-reagentc /disable>>"%LOG%" 2>&1
-reagentc /setreimage /path "%WINRE_DIR%" /target C:\Windows>>"%LOG%" 2>&1
-reagentc /enable>>"%LOG%" 2>&1
-reagentc /info>>"%LOG%" 2>&1
-:done
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0RegisterWinRE.ps1">>"%LOG%" 2>&1
+echo [%DATE% %TIME%] SetupComplete terminado, codigo %ERRORLEVEL%>>"%LOG%"
+EOF
+
+# A particao Recovery nao recebe letra sozinha: e localizada pelo tipo, no mesmo disco do C:.
+sed 's/$/\r/' > "$MOUNT_WIN/Windows/Setup/Scripts/RegisterWinRE.ps1" <<'EOF'
+function Log($m) { Write-Output ("[{0}] {1}" -f (Get-Date -Format s), $m) }
+
+function Invoke-Reagent([string[]]$a) {
+    $out = & reagentc.exe @a 2>&1 | Out-String
+    $script:rc = $LASTEXITCODE
+    Log ("reagentc {0} -> codigo {1}" -f ($a -join ' '), $script:rc)
+    Write-Output $out.Trim()
+}
+
+function Invoke-DiskPart($disk, $part, $cmd) {
+    $f = Join-Path $env:TEMP 'winre_diskpart.txt'
+    Set-Content -Path $f -Encoding Ascii -Value "select disk $disk", "select partition $part", $cmd
+    Write-Output (& diskpart.exe /s $f | Out-String).Trim()
+    Remove-Item $f -ErrorAction SilentlyContinue
+}
+
+$sysDrive = $env:SystemDrive.TrimEnd(':')
+$letter = $null
+$assigned = $false
+$result = 1
+try {
+    $disk = (Get-Partition -DriveLetter $sysDrive -ErrorAction Stop).DiskNumber
+    $rec = Get-Partition -DiskNumber $disk -ErrorAction Stop |
+        Where-Object { $_.GptType -eq '{de94bba4-06d1-4d40-a16a-bfd50179d6ac}' -or $_.MbrType -eq 39 } |
+        Select-Object -First 1
+    if (-not $rec) { throw "Particao Recovery nao encontrada no disco $disk." }
+    $part = $rec.PartitionNumber
+    Log "Particao Recovery: disco $disk, particao $part."
+
+    if ("$($rec.DriveLetter)" -match '[A-Z]') {
+        $letter = "$($rec.DriveLetter)"
+    } else {
+        $used = (Get-PSDrive -PSProvider FileSystem).Name
+        $letter = 'R','S','T','U','V','W','Y','Z' | Where-Object { $used -notcontains $_ } | Select-Object -First 1
+        if (-not $letter) { throw 'Nenhuma letra de unidade livre.' }
+        try {
+            Add-PartitionAccessPath -DiskNumber $disk -PartitionNumber $part -AccessPath "${letter}:" -ErrorAction Stop
+        } catch {
+            Log "Add-PartitionAccessPath falhou ($_); tentando diskpart."
+            Invoke-DiskPart $disk $part "assign letter=$letter"
+        }
+        $assigned = $true
+    }
+
+    $dir = "${letter}:\Recovery\WindowsRE"
+    for ($i = 0; $i -lt 10 -and -not (Test-Path -LiteralPath "$dir\winre.wim"); $i++) { Start-Sleep -Seconds 1 }
+    if (-not (Test-Path -LiteralPath "$dir\winre.wim")) { throw "winre.wim nao encontrado em $dir." }
+
+    # /disable devolve o WinRE registrado pelo OOBE (C:\Recovery) para System32\Recovery.
+    Invoke-Reagent '/disable'
+    Invoke-Reagent '/setreimage', '/path', $dir
+    $ok = ($script:rc -eq 0)
+    if ($ok) {
+        Invoke-Reagent '/enable'
+        $ok = ($script:rc -eq 0)
+    }
+    if ($ok) {
+        $result = 0
+    } else {
+        Log 'Falha ao registrar na particao Recovery; reativando o WinRE no disco do Windows.'
+        Invoke-Reagent '/setreimage', '/path', "$env:SystemRoot\System32\Recovery"
+        Invoke-Reagent '/enable'
+    }
+    Invoke-Reagent '/info'
+} catch {
+    Log "ERRO: $_"
+} finally {
+    if ($assigned) {
+        try {
+            Remove-PartitionAccessPath -DiskNumber $disk -PartitionNumber $part -AccessPath "${letter}:\" -ErrorAction Stop
+        } catch {
+            Log "Remove-PartitionAccessPath falhou ($_); tentando diskpart."
+            Invoke-DiskPart $disk $part "remove letter=$letter"
+        }
+        Log "Letra ${letter}: removida."
+    }
+}
+exit $result
 EOF
 
 xml_escape() {
@@ -499,7 +691,8 @@ ESC_DISPLAY="$(xml_escape "$LOCAL_DISPLAY")"
 ESC_USER="$(xml_escape "$LOCAL_USER")"
 ESC_PASS="$(xml_escape "$LOCAL_PASS")"
 
-cat > "$MOUNT_WIN/Windows/Panther/autounattend.xml" <<EOF
+# Imagem aplicada offline: o Windows procura o arquivo de respostas em Windows\Panther\unattend.xml.
+cat > "$MOUNT_WIN/Windows/Panther/unattend.xml" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
 <unattend xmlns="urn:schemas-microsoft-com:unattend"
           xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
@@ -511,7 +704,7 @@ cat > "$MOUNT_WIN/Windows/Panther/autounattend.xml" <<EOF
                    versionScope="nonSxS">
             <OOBE>
                 <HideEULAPage>true</HideEULAPage>
-                <HideLocalAccountScreen>false</HideLocalAccountScreen>
+                <HideLocalAccountScreen>true</HideLocalAccountScreen>
                 <HideOnlineAccountScreens>true</HideOnlineAccountScreens>
                 <HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>
                 <ProtectYourPC>3</ProtectYourPC>
@@ -536,20 +729,14 @@ cat > "$MOUNT_WIN/Windows/Panther/autounattend.xml" <<EOF
                     <PlainText>true</PlainText>
                 </Password>
                 <Enabled>true</Enabled>
+                <LogonCount>1</LogonCount>
                 <Username>${ESC_USER}</Username>
             </AutoLogon>
-            <FirstLogonCommands>
-                <SynchronousCommand wcm:action="add">
-                    <Order>1</Order>
-                    <Description>Registrar particao Recovery WinRE</Description>
-                    <CommandLine>cmd /c C:\Windows\Setup\Scripts\SetupComplete.cmd</CommandLine>
-                </SynchronousCommand>
-            </FirstLogonCommands>
         </component>
     </settings>
 </unattend>
 EOF
-cp "$MOUNT_WIN/Windows/Panther/autounattend.xml" "$MOUNT_WIN/autounattend.xml"
+[[ -s "$MOUNT_WIN/Windows/Panther/unattend.xml" ]] || { echo "Erro: unattend.xml nao foi gravado."; exit 1; }
 
 echo "[7/7] Sincronizando buffers e desmontando particoes..."
 sync
@@ -567,10 +754,11 @@ echo "  Disco preparado  : $TARGET_DEV ($TARGET_MODEL)"
 echo "  Particoes        : 1) $ESP_PART (FAT32 512 MiB - Boot/EFI)"
 echo "                     2) $WIN_PART (NTFS - Windows)"
 echo "                     3) $REC_PART (NTFS 1024 MiB - Recovery)"
-echo "  WinRE.wim        : $( [[ $WINRE_COPIED -eq 1 ]] && echo 'Copiado para Recovery/WindowsRE/winre.wim (registro tentado no 1o logon)' || echo 'Nao encontrado na imagem' )"
+echo "  WinRE.wim        : $( [[ $WINRE_COPIED -eq 1 ]] && echo 'Copiado para Recovery/WindowsRE/winre.wim (registro tentado ao final do OOBE)' || echo 'Nao encontrado na imagem' )"
 echo "  Nome de exibicao : $LOCAL_DISPLAY"
 echo "  Conta / Pasta    : $LOCAL_USER (C:\\Users\\$LOCAL_USER | Administrators)"
-echo "  Arquivos boot    : $( [[ $BOOT_FILES_COPIED -eq 1 ]] && echo 'Copiados para EFI/Microsoft/Boot, EFI/Boot e Boot/ (BCD nao criado pelo script)' || echo 'Parcial/verificar' )"
+echo "  Arquivos boot    : $( [[ $BOOT_FILES_COPIED -eq 1 ]] && echo 'Copiados para EFI/Microsoft/Boot, EFI/Boot e Boot/' || echo 'Parcial/verificar' )"
+echo "  BCD              : $( [[ $BCD_CREATED -eq 1 ]] && echo 'Gerado para UEFI' || echo 'NAO criado (msdos)' )"
 if [[ "$PART_TABLE" == "msdos" ]]; then
     if [[ $MBR_WRITTEN -eq 1 ]]; then
 echo "  MBR (msdos)      : codigo de boot gravado com 'ms-sys -7'. Inicializacao em BIOS"
@@ -586,10 +774,10 @@ echo "  1. Desconecte $TARGET_DEV e conecte na maquina de destino."
 echo "  2. Ao ligar, o Windows fara os ajustes iniciais (OOBE), tentara registrar"
 echo "     a particao de Recovery e entrara na conta '$LOCAL_DISPLAY' ($LOCAL_USER)."
 echo "     Verifique o resultado com 'reagentc /info' e o log C:\\Windows\\Setup\\Scripts\\SetupComplete.log."
-echo "  2b. O arquivo autounattend.xml contem a senha em texto puro: apague-o"
-echo "     (C:\\autounattend.xml e C:\\Windows\\Panther\\autounattend.xml) apos o primeiro logon."
-echo "  3. Caso a placa-mae acuse ausencia do arquivo BCD no primeiro boot,"
-echo "     abra o prompt de reparo (Shift+F10) e rode apenas:"
+echo "  2b. C:\\Windows\\Panther\\unattend.xml contem a senha: confira e apague apos o primeiro logon."
+if [[ $BCD_CREATED -eq 0 ]]; then
+echo "  3. Sem BCD (msdos): no prompt de reparo (Shift+F10), rode:"
 echo "       bcdboot W:\\Windows /s S: /f ALL"
 echo "     (onde W: e a particao NTFS do Windows e S: e a particao FAT32)."
+fi
 echo "========================================================================"
