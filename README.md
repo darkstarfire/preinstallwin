@@ -9,7 +9,7 @@ Feito para o Slackware Current.
 1. Recebe uma ISO do Windows (ou um `.wim`/`.esd`).
 2. Lista as edições disponíveis dentro da imagem e pede para escolher uma.
 3. Lista os discos USB e SATA que **não** são o disco do sistema em uso.
-4. Pede o nome de exibição, o nome da pasta do usuário e a senha (opcional).
+4. Pede o nome de exibição, o nome da pasta do usuário e a senha (opcional), e depois o idioma/região e o layout de teclado (Enter = Português Brasil + ABNT2).
 5. Mostra um resumo e pede confirmação (`Sim`/`Nao`).
 6. Apaga o disco escolhido e cria três partições:
    - **EFI** (FAT32, 512 MiB): arquivos de boot.
@@ -17,7 +17,7 @@ Feito para o Slackware Current.
    - **Recovery** (NTFS, 1024 MiB no fim do disco): WinRE, oculta.
 7. Aplica a imagem com `wimlib-imagex`.
 8. Copia os arquivos de boot e o `winre.wim` e, em GPT, gera o BCD.
-9. Grava o `Windows\Panther\unattend.xml` e um script de pós-instalação (`SetupComplete.cmd`) que tenta registrar o WinRE.
+9. Grava o `Windows\Panther\unattend.xml` (conta local, idioma, teclado e fuso horário de Brasília) e um script de pós-instalação (`SetupComplete.cmd`) que tenta registrar o WinRE.
 
 ## Requisitos
 

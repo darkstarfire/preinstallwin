@@ -5,7 +5,7 @@ set -euo pipefail
 # install_win.sh - Prepara disco USB/SATA com imagem Windows + unattend.xml
 #                  + estrutura base de boot (UEFI/Legacy) + Particao Recovery
 # Ambiente alvo: Slackware Current (usa wimlib-imagex, 7z, parted, mkfs.ntfs)
-# Versao: 2.1.0 (base: install_win.v1.sh | diagnostico: diagnostico_install_win.v1.md | ajustes: diagnostico_install_win.v2.md)
+# Versao: 2.2.0 (base: install_win.v1.sh | diagnostico: diagnostico_install_win.v1.md | ajustes: diagnostico_install_win.v2.md)
 # ==============================================================================
 
 usage() {
@@ -313,6 +313,79 @@ done
 read -rsp "Senha para '$LOCAL_DISPLAY' [deixe em branco para entrar sem senha]: " LOCAL_PASS
 echo ""
 
+# 6b. Idioma/regiao e layout de teclado (Enter = Portugues Brasil + ABNT2)
+lang_name() {
+    case "$1" in
+        pt-BR) echo "Portugues (Brasil)" ;;
+        en-US) echo "Ingles (Estados Unidos)" ;;
+        es-ES) echo "Espanhol (Espanha)" ;;
+        pt-PT) echo "Portugues (Portugal)" ;;
+        *)     echo "codigo digitado" ;;
+    esac
+}
+
+# Idiomas de interface instalados na imagem: o UILanguage precisa estar entre eles.
+IMG_LANGS="$(wiminfo "$WIM_PATH" "$SELECTED_INDEX" 2>/dev/null | awk '/^Languages:/ {for (i = 2; i <= NF; i++) print $i}' || true)"
+
+echo ""
+echo "=== Idioma e Regiao ==="
+echo "  [1] pt-BR - Portugues (Brasil)            (padrao)"
+echo "  [2] en-US - Ingles (Estados Unidos)"
+echo "  [3] es-ES - Espanhol (Espanha)"
+echo "  Ou digite o codigo (ex.: pt-PT, en-GB)."
+while true; do
+    read -rp "Idioma/regiao [1-3 ou codigo] (Enter = pt-BR): " LANG_ANS
+    LANG_ANS="$(printf '%s' "${LANG_ANS:-1}" | tr -d '[:space:]')"
+    case "$LANG_ANS" in
+        1) UI_LANG="pt-BR" ;;
+        2) UI_LANG="en-US" ;;
+        3) UI_LANG="es-ES" ;;
+        *)
+            LANG_LOWER="${LANG_ANS,,}"
+            if [[ "$LANG_LOWER" =~ ^([a-z]{2,3})-([a-z]{2})$ ]]; then
+                UI_LANG="${BASH_REMATCH[1]}-${BASH_REMATCH[2]^^}"
+            else
+                echo "Valor invalido. Use 1, 2, 3 ou um codigo no formato idioma-REGIAO (ex.: pt-BR)."
+                continue
+            fi
+            ;;
+    esac
+    if [[ -n "$IMG_LANGS" ]] && ! grep -qixF -- "$UI_LANG" <<<"$IMG_LANGS"; then
+        echo "O idioma '$UI_LANG' nao esta instalado nesta imagem (disponiveis: $(echo $IMG_LANGS))."
+        continue
+    fi
+    break
+done
+UI_LANG_NAME="$(lang_name "$UI_LANG")"
+
+echo ""
+echo "=== Layout de Teclado ==="
+echo "  [1] abnt2    - Portugues Brasil ABNT2           0416:00010416  (padrao)"
+echo "  [2] abnt     - Portugues Brasil ABNT            0416:00000416"
+echo "  [3] us-intl  - Ingles EUA - Internacional       0409:00020409"
+echo "  [4] us       - Ingles EUA - Padrao              0409:00000409"
+echo "  Ou digite o codigo no formato XXXX:XXXXXXXX (ex.: 0816:00000816)."
+while true; do
+    read -rp "Teclado [numero, nome ou codigo] (Enter = abnt2): " KB_ANS
+    KB_ANS="$(printf '%s' "${KB_ANS:-1}" | tr -d '[:space:]')"
+    KB_ANS="${KB_ANS,,}"
+    case "$KB_ANS" in
+        1|abnt2|ptb2)     KB_CODE="0416:00010416"; KB_NAME="Portugues Brasil ABNT2" ;;
+        2|abnt|ptb)       KB_CODE="0416:00000416"; KB_NAME="Portugues Brasil ABNT" ;;
+        3|us-intl|intl)   KB_CODE="0409:00020409"; KB_NAME="Ingles EUA - Internacional" ;;
+        4|us)             KB_CODE="0409:00000409"; KB_NAME="Ingles EUA - Padrao" ;;
+        *)
+            if [[ "$KB_ANS" =~ ^[0-9a-f]{4}:[0-9a-f]{8}$ ]]; then
+                KB_CODE="${KB_ANS^^}"; KB_NAME="codigo manual"
+            else
+                echo "Valor invalido. Use 1-4, abnt2, abnt, us-intl, us ou um codigo XXXX:XXXXXXXX."
+                continue
+            fi
+            ;;
+    esac
+    break
+done
+
 # 7. Resumo amigavel e confirmacao Sim/Nao
 echo ""
 echo "========================================================================"
@@ -330,6 +403,8 @@ echo "                     3) Recovery : 1024 MiB finais (NTFS oculta / WinRE)"
 echo "  Nome de exibicao : $LOCAL_DISPLAY"
 echo "  Conta / Pasta    : $LOCAL_USER (C:\\Users\\$LOCAL_USER | Grupo: Administrators)"
 echo "  Senha            : ${LOCAL_PASS:+definida}${LOCAL_PASS:-sem senha}"
+echo "  Idioma/Regiao    : $UI_LANG - $UI_LANG_NAME"
+echo "  Teclado          : $KB_NAME ($KB_CODE)"
 echo "  ATENCAO          : TODOS OS DADOS EM $TARGET_DEV SERAO APAGADOS!"
 echo "========================================================================"
 read -rp "Deseja prosseguir? Digite Sim ou Nao: " CONFIRM
@@ -697,6 +772,17 @@ cat > "$MOUNT_WIN/Windows/Panther/unattend.xml" <<EOF
 <unattend xmlns="urn:schemas-microsoft-com:unattend"
           xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
     <settings pass="oobeSystem">
+        <component name="Microsoft-Windows-International-Core"
+                   processorArchitecture="amd64"
+                   publicKeyToken="31bf3856ad364e35"
+                   language="neutral"
+                   versionScope="nonSxS">
+            <InputLocale>${KB_CODE}</InputLocale>
+            <SystemLocale>${UI_LANG}</SystemLocale>
+            <UILanguage>${UI_LANG}</UILanguage>
+            <UILanguageFallback>en-US</UILanguageFallback>
+            <UserLocale>${UI_LANG}</UserLocale>
+        </component>
         <component name="Microsoft-Windows-Shell-Setup"
                    processorArchitecture="amd64"
                    publicKeyToken="31bf3856ad364e35"
@@ -708,7 +794,10 @@ cat > "$MOUNT_WIN/Windows/Panther/unattend.xml" <<EOF
                 <HideOnlineAccountScreens>true</HideOnlineAccountScreens>
                 <HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>
                 <ProtectYourPC>3</ProtectYourPC>
+                <SkipMachineOOBE>true</SkipMachineOOBE>
+                <SkipUserOOBE>true</SkipUserOOBE>
             </OOBE>
+            <TimeZone>E. South America Standard Time</TimeZone>
             <UserAccounts>
                 <LocalAccounts>
                     <LocalAccount wcm:action="add">
