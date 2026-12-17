@@ -118,3 +118,9 @@ Os relatórios de diagnóstico e o registro das alterações estão em [`docs/`]
 ## Versões antigas
 
 Versões anteriores do script ficam em [`old_scripts/`](old_scripts/). A versão atual é sempre `install_win.sh`, na raiz.
+
+A cada nova versão, a anterior é copiada para lá com o número no nome (`install_win.v<versão>.sh`):
+
+- [`install_win.v1.sh`](old_scripts/install_win.v1.sh): versão original.
+- [`install_win.v2.0.2.sh`](old_scripts/install_win.v2.0.2.sh)
+- [`install_win.v2.1.0.sh`](old_scripts/install_win.v2.1.0.sh): primeira versão validada em hardware.
