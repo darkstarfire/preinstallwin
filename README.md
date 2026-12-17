@@ -35,6 +35,43 @@ No Slackware Current, o `wimlib` pode ser instalado pelo SlackBuilds (sbopkg). V
 
 Precisa rodar como **root**.
 
+## Instalação
+
+Escolha uma das duas formas.
+
+### Opção 1: usar uma release (recomendado)
+
+As releases são versões marcadas do script. Veja a lista e as notas de cada uma em [Releases](https://github.com/darkstarfire/preinstallwin/releases).
+
+Baixar só o script da última release:
+
+```bash
+curl -LO https://github.com/darkstarfire/preinstallwin/releases/latest/download/install_win.sh
+chmod +x install_win.sh
+```
+
+Ou baixar o repositório inteiro (script, README e documentação) de uma versão específica:
+
+```bash
+curl -L https://github.com/darkstarfire/preinstallwin/archive/refs/tags/v2.2.0.tar.gz | tar xz
+cd preinstallwin-2.2.0
+```
+
+### Opção 2: clonar o repositório (branch `main`)
+
+O `main` tem as mudanças mais recentes, que podem ainda não ter sido testadas em hardware.
+
+```bash
+git clone https://github.com/darkstarfire/preinstallwin.git
+cd preinstallwin
+```
+
+Para atualizar depois, rode `git pull`. Para fixar uma versão marcada em vez do `main`:
+
+```bash
+git clone --branch v2.2.0 https://github.com/darkstarfire/preinstallwin.git
+```
+
 ## Como usar
 
 ```bash
